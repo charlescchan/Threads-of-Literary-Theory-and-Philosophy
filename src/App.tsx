@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CanvasHud } from './components/CanvasHud';
 import { type CanvasCommand, LivingTheoryCanvas } from './components/LivingTheoryCanvas';
 import { OverlayMenus } from './components/OverlayMenus';
+import { PhilosophicalEncounter } from './components/PhilosophicalEncounter';
 import { type ChamberTab, TheoristDossier } from './components/TheoristDossier';
 import { type GuideTab, type MenuPanel, TopBar } from './components/TopBar';
 import { THEORISTS } from './data/literaryTheoryData';
@@ -26,7 +27,11 @@ import {
   SPLIT_PRESET_PCT,
   WIDE_PRESET_PCT,
 } from './utils/panelResize';
-import { filterTheorists, sortTheoristsChronologically } from './utils/theoryGraph';
+import {
+  filterTheorists,
+  getSuggestedInterlocutors,
+  sortTheoristsChronologically,
+} from './utils/theoryGraph';
 import {
   getActiveThreadId,
   toggleAllThreads,
@@ -95,6 +100,9 @@ export default function App() {
   const [chamberTab, setChamberTab] = useState<ChamberTab>('overview');
   const [worksSearchSeed, setWorksSearchSeed] = useState<string>('');
   const [isTouring, setIsTouring] = useState<boolean>(false);
+  const [encounterPair, setEncounterPair] = useState<{ leftId: string; rightId: string } | null>(
+    null
+  );
   const [command, setCommand] = useState<CanvasCommand | null>(null);
   const nonceRef = useRef(0);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -253,14 +261,16 @@ export default function App() {
           target.tagName === 'SELECT');
 
       if (e.key === 'Escape') {
-        if (activeMenu !== 'none') {
+        if (encounterPair) {
+          setEncounterPair(null);
+        } else if (activeMenu !== 'none') {
           setActiveMenu('none');
         } else if (dossierOpen) {
           setDossierOpen(false);
         }
         return;
       }
-      if (typing) return;
+      if (typing || encounterPair) return;
 
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
         e.preventDefault();
@@ -272,7 +282,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleStepTheorist, activeMenu, dossierOpen]);
+  }, [handleStepTheorist, activeMenu, dossierOpen, encounterPair]);
 
   // Automatically unfold gathered strand layout if user clears the active strand / Nucleus dimension
   useEffect(() => {
@@ -295,6 +305,36 @@ export default function App() {
       [id]: pos,
     }));
   }, []);
+
+  const handleDropCompare = useCallback(
+    (draggedId: string, targetId: string, preDragCustomPos: Point2D | null) => {
+      setIsTouring(false);
+      // Gently spring the dragged philosopher back to its pre-drag spot so circles never stack unreadable
+      setCustomNodePositions((prev) => {
+        const next = { ...prev };
+        if (preDragCustomPos) {
+          next[draggedId] = preDragCustomPos;
+        } else {
+          delete next[draggedId];
+        }
+        return next;
+      });
+      setActiveMenu('none');
+      setSelectedId(draggedId);
+      setEncounterPair({ leftId: draggedId, rightId: targetId });
+    },
+    []
+  );
+
+  const handleOpenEncounterForSelected = useCallback(() => {
+    setIsTouring(false);
+    setActiveMenu('none');
+    const suggested =
+      getSuggestedInterlocutors(THEORISTS, selectedId, 1)[0] ??
+      chronologicalTheorists.find((t) => t.id !== selectedId);
+    if (!suggested) return;
+    setEncounterPair({ leftId: selectedId, rightId: suggested.id });
+  }, [selectedId, chronologicalTheorists]);
 
   const handleToggleGatherStrand = useCallback(() => {
     setIsTouring(false);
@@ -431,6 +471,7 @@ export default function App() {
             command={command}
             onSelectTheorist={handleSelectTheorist}
             onNodePositionChange={handleNodePositionChange}
+            onDropCompare={handleDropCompare}
             onToggleThread={handleToggleThread}
             onToggleNucleusCenter={handleToggleNucleusCenter}
             onToggleNucleusDomain={handleToggleNucleusDomain}
@@ -471,6 +512,7 @@ export default function App() {
               setChamberTab(tab);
               setDossierOpen(true);
             }}
+            onOpenEncounter={handleOpenEncounterForSelected}
             onCloseDossier={() => setDossierOpen(false)}
             onZoom={(delta) => issueCommand({ type: 'zoom', delta })}
             onFitAll={() => issueCommand({ type: 'fitAll' })}
@@ -619,6 +661,35 @@ export default function App() {
           onJumpToEra={handleJumpToEra}
           onJumpToTheorist={handleSelectTheorist}
         />
+
+        {encounterPair && (
+          <PhilosophicalEncounter
+            leftId={encounterPair.leftId}
+            rightId={encounterPair.rightId}
+            themeMode={themeMode}
+            onChangePair={(leftId, rightId) => setEncounterPair({ leftId, rightId })}
+            onSwapPair={() =>
+              setEncounterPair((curr) =>
+                curr ? { leftId: curr.rightId, rightId: curr.leftId } : null
+              )
+            }
+            onOpenMonograph={(theoristId, tab) => {
+              setEncounterPair(null);
+              handleSelectTheorist(theoristId, true, tab ?? 'overview');
+            }}
+            onSelectThread={(threadId) => {
+              setEncounterPair(null);
+              handleToggleThread(threadId);
+            }}
+            onOpenWorksIndex={(initialQuery = '') => {
+              setEncounterPair(null);
+              setWorksSearchSeed(initialQuery);
+              setLastGuideTab('works');
+              setActiveMenu('works');
+            }}
+            onClose={() => setEncounterPair(null)}
+          />
+        )}
       </main>
     </div>
   );

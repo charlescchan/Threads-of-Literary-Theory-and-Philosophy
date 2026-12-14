@@ -63,6 +63,7 @@ interface CanvasHudProps {
   onStepTheorist: (delta: -1 | 1) => void;
   onToggleTour: () => void;
   onOpenDossier: (initialTab?: ChamberTab) => void;
+  onOpenEncounter?: () => void;
   onCloseDossier: () => void;
   onZoom: (delta: number) => void;
   onFitAll: () => void;
@@ -94,6 +95,7 @@ export function CanvasHud({
   onStepTheorist,
   onToggleTour,
   onOpenDossier,
+  onOpenEncounter,
   onCloseDossier,
   onZoom,
   onFitAll,
@@ -902,13 +904,13 @@ export function CanvasHud({
 
                 <button
                   type="button"
-                  onClick={() => onOpenDossier('lineage')}
+                  onClick={() => (onOpenEncounter ? onOpenEncounter() : onOpenDossier('lineage'))}
                   data-testid="open-compare-button"
-                  title="Compare this theorist side-by-side with another"
-                  className={`inline-flex items-center gap-1 font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                  title="Compare this philosopher side-by-side with any thinker"
+                  className={`inline-flex items-center gap-1 font-medium border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 ${
                     isPhone
                       ? 'px-2 py-1 min-h-[30px] text-[11px]'
-                      : 'hidden sm:inline-flex px-2.5 py-1.5 min-h-[36px] text-xs'
+                      : 'px-2 py-1 sm:px-2.5 sm:py-1.5 min-h-[30px] sm:min-h-[36px] text-[11px] sm:text-xs'
                   }`}
                   style={{
                     borderColor: palette.borderStrong,
@@ -917,7 +919,7 @@ export function CanvasHud({
                   }}
                 >
                   <ArrowLeftRight className={topIconClass} aria-hidden="true" />
-                  <span className={isPhone ? 'hidden sm:inline' : ''}>Compare</span>
+                  <span className="hidden sm:inline">Compare</span>
                 </button>
               </>
             ) : (

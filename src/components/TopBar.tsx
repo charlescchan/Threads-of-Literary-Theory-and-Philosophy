@@ -182,7 +182,7 @@ export function TopBar({
             title={
               isLayoutModified
                 ? 'Restore all philosopher circles to their original chronological order'
-                : 'Philosophers are in original chronological order — press and hold any circle to drag'
+                : 'Philosophers are in original chronological order — drag any philosopher to rearrange'
             }
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 ${
               isLayoutModified ? 'cursor-pointer' : 'opacity-45 cursor-default'

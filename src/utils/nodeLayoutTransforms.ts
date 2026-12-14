@@ -7,8 +7,7 @@ import {
   type WorldLayout,
 } from './canvasLayout';
 
-export const HOLD_TO_DRAG_MS = 320;
-export const HOLD_CANCEL_MOVE_PX = 8;
+export const NODE_DRAG_START_PX = 5;
 
 export interface Point2D {
   x: number;

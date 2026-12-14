@@ -30,11 +30,19 @@ import {
   applyLayoutOverrides,
   clampNodePosition,
   computeGatheredStrandLayout,
-  HOLD_CANCEL_MOVE_PX,
-  HOLD_TO_DRAG_MS,
+  NODE_DRAG_START_PX,
   type NodePositionMap,
   type Point2D,
 } from '../utils/nodeLayoutTransforms';
+import {
+  findDropCollisionTarget,
+  getCollisionPreviewLabel,
+} from '../utils/encounterLogic';
+import {
+  computeDirectLineageJumpMap,
+  type DirectLineageJumpMeta,
+  getEdgeKey,
+} from '../utils/lineageWaypoints';
 import { getThemePalette } from '../utils/themePalette';
 import { buildAllLineageEdges, getFullLineageReach } from '../utils/theoryGraph';
 import { getActiveThreadId, getSilkThreadVisuals } from '../utils/threadState';
@@ -63,6 +71,11 @@ interface LivingTheoryCanvasProps {
   command: CanvasCommand | null;
   onSelectTheorist: (id: string, openDossier?: boolean) => void;
   onNodePositionChange: (id: string, pos: Point2D) => void;
+  onDropCompare?: (
+    draggedId: string,
+    targetId: string,
+    preDragCustomPos: Point2D | null
+  ) => void;
   onToggleThread?: (threadId: ThreadId) => void;
   onToggleNucleusCenter?: () => void;
   onToggleNucleusDomain?: (domainId: NucleusDomainId) => void;
@@ -109,6 +122,7 @@ export function LivingTheoryCanvas({
   command,
   onSelectTheorist,
   onNodePositionChange,
+  onDropCompare,
   onToggleThread,
   onToggleNucleusCenter,
   onToggleNucleusDomain,
@@ -134,10 +148,14 @@ export function LivingTheoryCanvas({
   const [viewport, setViewport] = useState<{ w: number; h: number }>({ w: 1440, h: 840 });
   const viewportRef = useRef<{ w: number; h: number }>({ w: 1440, h: 840 });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const isDraggingRef = useRef(false);
-  const [holdingNodeId, setHoldingNodeId] = useState<string | null>(null);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const dropTargetIdRef = useRef<string | null>(null);
+  const customNodePositionsRef = useRef(customNodePositions);
+  customNodePositionsRef.current = customNodePositions;
 
   const palette = getThemePalette(themeMode);
 
@@ -176,6 +194,9 @@ export function LivingTheoryCanvas({
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
 
+  const gatheredResultRef = useRef(gatheredResult);
+  gatheredResultRef.current = gatheredResult;
+
   const customCount = Object.keys(customNodePositions).length;
   const isLayoutModified = strandGathered || customCount > 0;
 
@@ -184,6 +205,45 @@ export function LivingTheoryCanvas({
     () => getFullLineageReach(THEORISTS, selectedId),
     [selectedId]
   );
+
+  // Build hub-safe clickable hit paths for the selected philosopher's lit direct lines (zero resting clutter)
+  const directJumpMap = useMemo<Map<string, DirectLineageJumpMeta>>(() => {
+    if (draggingNodeId) {
+      return new Map<string, DirectLineageJumpMeta>();
+    }
+    const eligibleEdges = allEdges.filter((edge) => {
+      if (edge.sourceId !== selectedId && edge.targetId !== selectedId) return false;
+      if (activeDomainDef) {
+        return domainTheoristSet.has(edge.sourceId) || domainTheoristSet.has(edge.targetId);
+      }
+      if (activeThreadId !== null) {
+        return edge.sharedThreads.includes(activeThreadId);
+      }
+      return true;
+    });
+    return computeDirectLineageJumpMap({
+      selectedId,
+      edges: eligibleEdges,
+      nodeMap: layout.nodeMap,
+      displayMode,
+    });
+  }, [
+    draggingNodeId,
+    allEdges,
+    selectedId,
+    activeDomainDef,
+    domainTheoristSet,
+    activeThreadId,
+    layout.nodeMap,
+    displayMode,
+  ]);
+
+  const hoveredEdgeMeta = hoveredEdgeKey ? directJumpMap.get(hoveredEdgeKey) ?? null : null;
+  const hoveredJumpDestinationId = hoveredEdgeMeta?.destinationId ?? null;
+
+  useEffect(() => {
+    setHoveredEdgeKey(null);
+  }, [selectedId, draggingNodeId, displayMode]);
 
   const selectedNode = layout.nodeMap.get(selectedId);
   const selectedPrimaryColor = selectedNode
@@ -361,15 +421,15 @@ export function LivingTheoryCanvas({
     prevMidX: 0,
     prevMidY: 0,
   });
-  const holdDragRef = useRef<{
-    phase: 'idle' | 'holding' | 'dragging';
+  const nodeDragRef = useRef<{
+    phase: 'idle' | 'pending' | 'dragging';
     nodeId: string | null;
     pointerId: number | null;
     startClientX: number;
     startClientY: number;
     offsetWorldX: number;
     offsetWorldY: number;
-    timerId: number | null;
+    preDragCustomPos: Point2D | null;
   }>({
     phase: 'idle',
     nodeId: null,
@@ -378,21 +438,19 @@ export function LivingTheoryCanvas({
     startClientY: 0,
     offsetWorldX: 0,
     offsetWorldY: 0,
-    timerId: null,
+    preDragCustomPos: null,
   });
   const suppressNodeClickRef = useRef(false);
   const suppressTimerRef = useRef<number | null>(null);
 
-  const cancelHoldDrag = useCallback(() => {
-    if (holdDragRef.current.timerId !== null) {
-      window.clearTimeout(holdDragRef.current.timerId);
-      holdDragRef.current.timerId = null;
-    }
-    holdDragRef.current.phase = 'idle';
-    holdDragRef.current.nodeId = null;
-    holdDragRef.current.pointerId = null;
-    setHoldingNodeId(null);
+  const cancelNodeDrag = useCallback(() => {
+    nodeDragRef.current.phase = 'idle';
+    nodeDragRef.current.nodeId = null;
+    nodeDragRef.current.pointerId = null;
+    nodeDragRef.current.preDragCustomPos = null;
+    dropTargetIdRef.current = null;
     setDraggingNodeId(null);
+    setDropTargetId(null);
   }, []);
 
   // Track container dimensions accurately WITHOUT resetting or auto-centering the camera when panel opens/resizes
@@ -608,13 +666,21 @@ export function LivingTheoryCanvas({
       e.preventDefault();
     };
 
+    const preventNativeCanvasDragOrSelect = (e: Event) => {
+      e.preventDefault();
+    };
+
     el.addEventListener('wheel', handleNativeWheel, { passive: false });
     el.addEventListener('gesturestart', preventSafariGesture, { passive: false });
     el.addEventListener('gesturechange', preventSafariGesture, { passive: false });
+    el.addEventListener('selectstart', preventNativeCanvasDragOrSelect);
+    el.addEventListener('dragstart', preventNativeCanvasDragOrSelect);
     return () => {
       el.removeEventListener('wheel', handleNativeWheel);
       el.removeEventListener('gesturestart', preventSafariGesture);
       el.removeEventListener('gesturechange', preventSafariGesture);
+      el.removeEventListener('selectstart', preventNativeCanvasDragOrSelect);
+      el.removeEventListener('dragstart', preventNativeCanvasDragOrSelect);
     };
   }, [displayMode, layout, onUserInteract, setCameraTarget]);
 
@@ -622,9 +688,6 @@ export function LivingTheoryCanvas({
     return () => {
       if (suppressTimerRef.current !== null) {
         window.clearTimeout(suppressTimerRef.current);
-      }
-      if (holdDragRef.current.timerId !== null) {
-        window.clearTimeout(holdDragRef.current.timerId);
       }
     };
   }, []);
@@ -693,21 +756,72 @@ export function LivingTheoryCanvas({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
+    // Clear any stray page text selection so dragging a philosopher's name never drags a native text ghost
+    try {
+      const sel = window.getSelection?.();
+      if (sel && sel.rangeCount > 0) {
+        sel.removeAllRanges();
+      }
+    } catch {
+      // Ignore selection API errors in restricted frames
+    }
+
     if (suppressTimerRef.current !== null) {
       window.clearTimeout(suppressTimerRef.current);
       suppressTimerRef.current = null;
       suppressNodeClickRef.current = false;
     }
 
-    const targetEl = e.target as HTMLElement;
-    const startedOnNode = Boolean(targetEl.closest('[data-node-trigger="true"]'));
-    const theoristNodeEl = targetEl.closest('[data-theorist-id]') as HTMLElement | null;
+    const rawTarget = e.target;
+    const targetEl =
+      rawTarget instanceof Element
+        ? rawTarget
+        : (rawTarget as Node | null)?.parentElement ?? null;
+    const startedOnNode = Boolean(targetEl?.closest('[data-node-trigger="true"]'));
+    const startedOnJump = Boolean(targetEl?.closest('[data-lineage-jump="true"]'));
+    const startedOnInteractive = startedOnNode || startedOnJump;
+    const theoristNodeEl = targetEl?.closest('[data-theorist-id]') as Element | null;
     const theoristId = theoristNodeEl?.getAttribute('data-theorist-id') ?? null;
 
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activePointersRef.current.size === 1) {
-      if (!startedOnNode) {
+      pinchRef.current.active = false;
+
+      // Pressing down on a philosopher (circle or name) arms immediate dragging with zero hold delay
+      if (theoristId) {
+        cancelNodeDrag();
+        const currNode = layoutRef.current.nodeMap.get(theoristId);
+        if (currNode) {
+          const rect = e.currentTarget.getBoundingClientRect();
+          const vp = viewportRef.current;
+          const worldPt = screenToWorld(
+            e.clientX - rect.left,
+            e.clientY - rect.top,
+            rect.width || vp.w,
+            rect.height || vp.h,
+            renderedCamRef.current
+          );
+          dragRef.current.active = false;
+          dragRef.current.moved = false;
+          dragRef.current.startedOnNode = true;
+          nodeDragRef.current = {
+            phase: 'pending',
+            nodeId: theoristId,
+            pointerId: e.pointerId,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            offsetWorldX: currNode.x - worldPt.x,
+            offsetWorldY: currNode.y - worldPt.y,
+            preDragCustomPos: customNodePositionsRef.current[theoristId]
+              ? { ...customNodePositionsRef.current[theoristId] }
+              : null,
+          };
+          return;
+        }
+      }
+
+      if (!startedOnInteractive) {
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
@@ -716,89 +830,21 @@ export function LivingTheoryCanvas({
       }
       dragRef.current.active = true;
       dragRef.current.moved = false;
-      dragRef.current.startedOnNode = startedOnNode;
+      dragRef.current.startedOnNode = startedOnInteractive;
       dragRef.current.startX = e.clientX;
       dragRef.current.startY = e.clientY;
       dragRef.current.camStartX = renderedCamRef.current.x;
       dragRef.current.camStartY = renderedCamRef.current.y;
-      pinchRef.current.active = false;
 
-      // Press-and-hold on a philosopher circle arms movable node dragging after HOLD_TO_DRAG_MS
-      if (theoristId) {
-        cancelHoldDrag();
-        const containerEl = e.currentTarget;
-        const pointerId = e.pointerId;
-        const startClientX = e.clientX;
-        const startClientY = e.clientY;
-        holdDragRef.current = {
-          phase: 'holding',
-          nodeId: theoristId,
-          pointerId,
-          startClientX,
-          startClientY,
-          offsetWorldX: 0,
-          offsetWorldY: 0,
-          timerId: window.setTimeout(() => {
-            if (
-              holdDragRef.current.phase !== 'holding' ||
-              holdDragRef.current.nodeId !== theoristId ||
-              activePointersRef.current.size !== 1
-            ) {
-              return;
-            }
-            const rect = containerEl.getBoundingClientRect();
-            const vp = viewportRef.current;
-            const livePointer = activePointersRef.current.get(pointerId) ?? {
-              x: startClientX,
-              y: startClientY,
-            };
-            const worldPt = screenToWorld(
-              livePointer.x - rect.left,
-              livePointer.y - rect.top,
-              rect.width || vp.w,
-              rect.height || vp.h,
-              renderedCamRef.current
-            );
-            const currNode = layoutRef.current.nodeMap.get(theoristId);
-            if (!currNode) {
-              cancelHoldDrag();
-              return;
-            }
-
-            // Transition cleanly from canvas pan standby into live philosopher circle drag
-            dragRef.current.active = false;
-            dragRef.current.moved = false;
-            suppressNodeClickRef.current = true;
-            holdDragRef.current.phase = 'dragging';
-            holdDragRef.current.timerId = null;
-            holdDragRef.current.offsetWorldX = currNode.x - worldPt.x;
-            holdDragRef.current.offsetWorldY = currNode.y - worldPt.y;
-
-            try {
-              containerEl.setPointerCapture(pointerId);
-            } catch {
-              // Ignore synthetic events without capture support
-            }
-            try {
-              navigator.vibrate?.(12);
-            } catch {
-              // Vibration API optional
-            }
-            onUserInteract();
-            setHoldingNodeId(null);
-            setDraggingNodeId(theoristId);
-          }, HOLD_TO_DRAG_MS),
-        };
-        setHoldingNodeId(theoristId);
-      } else if (!startedOnNode) {
+      if (!startedOnInteractive) {
         isDraggingRef.current = true;
         setIsDragging(true);
       }
       return;
     }
 
-    // Two or more active touch pointers: cancel any pending circle hold and enter pinch-to-zoom
-    cancelHoldDrag();
+    // Two or more active touch pointers: cancel any pending/active node drag and enter pinch-to-zoom
+    cancelNodeDrag();
     if (activePointersRef.current.size >= 2) {
       const metrics = getPinchMetrics();
       if (!metrics) return;
@@ -825,7 +871,7 @@ export function LivingTheoryCanvas({
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activePointersRef.current.size >= 2) {
-      cancelHoldDrag();
+      cancelNodeDrag();
       const metrics = getPinchMetrics();
       if (!metrics) return;
       if (!pinchRef.current.active) {
@@ -857,11 +903,32 @@ export function LivingTheoryCanvas({
       return;
     }
 
-    // Live philosopher circle drag after long-press activation
+    // Immediate philosopher drag as soon as pointer moves past tap-slop threshold (zero hold delay)
     if (
-      holdDragRef.current.phase === 'dragging' &&
-      holdDragRef.current.pointerId === e.pointerId &&
-      holdDragRef.current.nodeId
+      nodeDragRef.current.phase === 'pending' &&
+      nodeDragRef.current.pointerId === e.pointerId &&
+      nodeDragRef.current.nodeId
+    ) {
+      const moveDx = e.clientX - nodeDragRef.current.startClientX;
+      const moveDy = e.clientY - nodeDragRef.current.startClientY;
+      if (Math.hypot(moveDx, moveDy) <= NODE_DRAG_START_PX) {
+        return;
+      }
+      nodeDragRef.current.phase = 'dragging';
+      suppressNodeClickRef.current = true;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic events without capture support
+      }
+      onUserInteract();
+      setDraggingNodeId(nodeDragRef.current.nodeId);
+    }
+
+    if (
+      nodeDragRef.current.phase === 'dragging' &&
+      nodeDragRef.current.pointerId === e.pointerId &&
+      nodeDragRef.current.nodeId
     ) {
       const el = containerRef.current;
       if (!el) return;
@@ -876,26 +943,35 @@ export function LivingTheoryCanvas({
       );
       const nextPos = clampNodePosition(
         {
-          x: worldPt.x + holdDragRef.current.offsetWorldX,
-          y: worldPt.y + holdDragRef.current.offsetWorldY,
+          x: worldPt.x + nodeDragRef.current.offsetWorldX,
+          y: worldPt.y + nodeDragRef.current.offsetWorldY,
         },
         baseLayout
       );
-      const draggedId = holdDragRef.current.nodeId;
+      const draggedId = nodeDragRef.current.nodeId;
       onNodePositionChange(draggedId, nextPos);
-      return;
-    }
 
-    // Moving quickly before the hold threshold cancels hold-to-drag and smoothly pans the canvas
-    if (
-      holdDragRef.current.phase === 'holding' &&
-      holdDragRef.current.pointerId === e.pointerId
-    ) {
-      const holdDx = e.clientX - holdDragRef.current.startClientX;
-      const holdDy = e.clientY - holdDragRef.current.startClientY;
-      if (Math.hypot(holdDx, holdDy) > HOLD_CANCEL_MOVE_PX) {
-        cancelHoldDrag();
+      // Live magnetic drop-target check against other visible philosophers
+      const activeGathered = gatheredResultRef.current;
+      const excludedIds = activeGathered
+        ? new Set(
+            layoutRef.current.nodes
+              .filter((n) => !activeGathered.targetIdSet.has(n.id))
+              .map((n) => n.id)
+          )
+        : undefined;
+      const collisionTarget = findDropCollisionTarget(
+        draggedId,
+        nextPos,
+        layoutRef.current.nodes,
+        excludedIds
+      );
+      const nextTargetId = collisionTarget?.id ?? null;
+      if (dropTargetIdRef.current !== nextTargetId) {
+        dropTargetIdRef.current = nextTargetId;
+        setDropTargetId(nextTargetId);
       }
+      return;
     }
 
     if (!dragRef.current.active) return;
@@ -942,9 +1018,13 @@ export function LivingTheoryCanvas({
     activePointersRef.current.delete(e.pointerId);
 
     const wasDraggingNode =
-      holdDragRef.current.phase === 'dragging' && holdDragRef.current.pointerId === e.pointerId;
-    if (holdDragRef.current.pointerId === e.pointerId) {
-      cancelHoldDrag();
+      nodeDragRef.current.phase === 'dragging' && nodeDragRef.current.pointerId === e.pointerId;
+    const droppedNodeId = wasDraggingNode ? nodeDragRef.current.nodeId : null;
+    const droppedTargetId = wasDraggingNode ? dropTargetIdRef.current : null;
+    const droppedPreDragPos = wasDraggingNode ? nodeDragRef.current.preDragCustomPos : null;
+
+    if (nodeDragRef.current.pointerId === e.pointerId) {
+      cancelNodeDrag();
     }
 
     if (wasDraggingNode) {
@@ -954,6 +1034,9 @@ export function LivingTheoryCanvas({
       isDraggingRef.current = false;
       setIsDragging(false);
       armSuppressClickReset();
+      if (droppedNodeId && droppedTargetId && onDropCompare) {
+        onDropCompare(droppedNodeId, droppedTargetId, droppedPreDragPos);
+      }
       return;
     }
 
@@ -993,6 +1076,47 @@ export function LivingTheoryCanvas({
     onSelectTheorist(nextSelectedId, openDossier);
   };
 
+  // Clicking a lineage waypoint or hub-safe marching-ants curve glides smoothly to the connected philosopher
+  const handleLineageJump = useCallback(
+    (destinationId: string) => {
+      if (suppressNodeClickRef.current) return;
+      onUserInteract();
+      setHoveredEdgeKey(null);
+      setHoveredId(null);
+      onSelectTheorist(destinationId, false);
+
+      const destNode = layoutRef.current.nodeMap.get(destinationId);
+      if (!destNode) return;
+      const curr = targetCamRef.current;
+      const vp = viewportRef.current;
+      const isVert =
+        layoutRef.current.mode === 'sero' || layoutRef.current.mode === 'phone';
+      const isPhone = layoutRef.current.mode === 'phone';
+      const maxPortraitZoom = isPhone
+        ? Math.min(1.04, Math.max(0.42, (vp.w * 0.96) / layoutRef.current.width))
+        : Math.min(0.84, Math.max(0.38, (vp.w * 0.94) / layoutRef.current.width));
+      const targetZoom = isVert
+        ? Math.max(Math.min(curr.zoom, maxPortraitZoom), Math.min(0.76, maxPortraitZoom))
+        : Math.max(curr.zoom, 0.8);
+
+      setCameraTarget(
+        clampCamera(
+          {
+            x: isVert
+              ? targetZoom <= maxPortraitZoom + 0.02
+                ? layoutRef.current.width / 2
+                : destNode.x
+              : destNode.x,
+            y: isVert ? destNode.y : layoutRef.current.height / 2,
+            zoom: targetZoom,
+          },
+          layoutRef.current
+        )
+      );
+    },
+    [onSelectTheorist, onUserInteract, setCameraTarget]
+  );
+
   // Show subtle 9:16 Sero corner crop marks only when Sero mode is full-width and not gathered across desktop
   const showSeroCropMarks =
     !dossierOpen && !strandGathered && displayMode === 'sero' && viewport.w / Math.max(1, viewport.h) > 0.85;
@@ -1011,18 +1135,30 @@ export function LivingTheoryCanvas({
       data-camera-zoom={snapCam.zoom.toFixed(3)}
       data-ribbons-visible={showStrandRibbons ? 'true' : 'false'}
       data-dragging-node={draggingNodeId ?? ''}
+      data-drop-target={dropTargetId ?? ''}
       data-strand-gathered={strandGathered ? 'true' : 'false'}
       data-custom-count={String(customCount)}
       aria-label="Interactive full-screen literary theory timeline and lineage observatory"
+      draggable={false}
+      onMouseDown={(e) => {
+        if (e.button === 0) {
+          e.preventDefault();
+        }
+      }}
+      onDragStart={(e) => e.preventDefault()}
+      onContextMenu={(e) => e.preventDefault()}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className={`relative w-full h-full overflow-hidden select-none touch-none transition-colors duration-300 ${
+      className={`canvas-no-select relative w-full h-full overflow-hidden select-none touch-none transition-colors duration-300 ${
         isDragging || draggingNodeId ? 'cursor-grabbing' : 'cursor-grab'
       }`}
       style={{
         touchAction: 'none',
+        userSelect: 'none',
+        WebkitUserSelect: 'none',
+        WebkitTouchCallout: 'none',
         backgroundColor: palette.canvasBg,
         backgroundImage: `linear-gradient(to right, ${palette.gridLine} 1px, transparent 1px), linear-gradient(to bottom, ${palette.gridLine} 1px, transparent 1px)`,
         backgroundSize: `${Math.max(48, 140 * snapCam.zoom)}px ${Math.max(48, 140 * snapCam.zoom)}px`,
@@ -1051,7 +1187,8 @@ export function LivingTheoryCanvas({
         width={viewport.w}
         height={viewport.h}
         viewBox={`${vbX.toFixed(2)} ${vbY.toFixed(2)} ${vbW.toFixed(2)} ${vbH.toFixed(2)}`}
-        className="block w-full h-full touch-none"
+        className="block w-full h-full touch-none select-none"
+        style={{ userSelect: 'none', WebkitUserSelect: 'none' }}
       >
         {/* 0. Purposeful Historical Epoch Pigment Wash Bands (visible in Colourful Mode) */}
         {palette.eraAuraOpacity > 0 && (
@@ -1651,16 +1788,23 @@ export function LivingTheoryCanvas({
         })}
         </g>
 
-        {/* 3. Intellectual Lineage Bezier Curves + Luminous Flowing Thought Currents */}
+        {/* 3. Intellectual Lineage Bezier Curves + Luminous Flowing Thought Currents + Hub-Safe Clickable Jump Streams */}
         {allEdges.map((edge) => {
           const src = layout.nodeMap.get(edge.sourceId);
           const dst = layout.nodeMap.get(edge.targetId);
           if (!src || !dst) return null;
 
+          const edgeKey = getEdgeKey(edge.sourceId, edge.targetId);
           const isDirect = edge.sourceId === activeFocusId || edge.targetId === activeFocusId;
+          const isSelectedDirect = edge.sourceId === selectedId || edge.targetId === selectedId;
           const isChain = isNodeInLineage(edge.sourceId) && isNodeInLineage(edge.targetId);
           const matchesThread =
             activeThreadId === null || edge.sharedThreads.includes(activeThreadId);
+
+          const jumpMeta = directJumpMap.get(edgeKey);
+          const isHoveredEdge = hoveredEdgeKey === edgeKey;
+          const isDimmedByOtherHoveredEdge =
+            hoveredEdgeKey !== null && !isHoveredEdge && isSelectedDirect;
 
           const curve = getEdgeCurve(src, dst, displayMode);
           const pathD = `M ${curve.x0} ${curve.y0} C ${curve.cx1} ${curve.cy1}, ${curve.cx2} ${curve.cy2}, ${curve.x1} ${curve.y1}`;
@@ -1682,7 +1826,7 @@ export function LivingTheoryCanvas({
           const touchesDomain =
             Boolean(activeDomainDef) &&
             (domainTheoristSet.has(edge.sourceId) || domainTheoristSet.has(edge.targetId));
-          const opacity = activeDomainDef
+          const baseOpacity = activeDomainDef
             ? bothInDomain
               ? 0.82
               : touchesDomain
@@ -1708,6 +1852,12 @@ export function LivingTheoryCanvas({
                       ? Math.min(0.76, 0.52 + ribbonOffBoost)
                       : Math.min(0.42, (themeMode === 'light' ? 0.24 : 0.18) + ribbonOffBoost);
 
+          const opacity = isHoveredEdge
+            ? 1
+            : isDimmedByOtherHoveredEdge
+              ? Math.max(0.22, baseOpacity * 0.36)
+              : baseOpacity;
+
           const dash =
             edge.relation === 'ruptures'
               ? '7 5'
@@ -1719,21 +1869,42 @@ export function LivingTheoryCanvas({
           const spanDist = Math.hypot(dst.x - src.x, dst.y - src.y);
           const showBadge =
             Boolean(mid) &&
+            !isHoveredEdge &&
             (Boolean(hoveredId) || spanDist < 420);
 
-          const shouldAnimateStream = activeDomainDef
-            ? bothInDomain || (isDirect && touchesDomain)
-            : matchesThread && (isDirect || (!showStrandRibbons && isChain));
+          const shouldAnimateStream =
+            isHoveredEdge ||
+            (activeDomainDef
+              ? bothInDomain || (isDirect && touchesDomain)
+              : matchesThread && (isDirect || (!showStrandRibbons && isChain)));
 
           return (
-            <g key={`${edge.sourceId}-${edge.targetId}`}>
+            <g
+              key={`${edge.sourceId}-${edge.targetId}`}
+              data-edge-key={edgeKey}
+              data-edge-hovered={isHoveredEdge ? 'true' : 'false'}
+            >
+              {/* Soft outer halo when user hovers this specific lineage line or its waypoint */}
+              {isHoveredEdge && (
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke={baseColor}
+                  strokeWidth={8.5}
+                  strokeOpacity={0.22}
+                  strokeLinecap="round"
+                  className="pointer-events-none"
+                />
+              )}
+
               <path
                 d={pathD}
                 fill="none"
                 stroke={baseColor}
-                strokeWidth={isDirect ? 2.5 : isChain ? 1.55 : 1.05}
+                strokeWidth={isHoveredEdge ? 3.5 : isDirect ? 2.5 : isChain ? 1.55 : 1.05}
                 strokeOpacity={opacity}
                 strokeDasharray={dash}
+                className="pointer-events-none"
               />
 
               {/* Animated luminous light-current flowing along intellectual lineage curves */}
@@ -1742,25 +1913,53 @@ export function LivingTheoryCanvas({
                   d={pathD}
                   fill="none"
                   stroke={themeMode === 'light' ? baseColor : palette.sigilSelectedStroke}
-                  strokeWidth={isDirect ? 2.6 : 1.9}
+                  strokeWidth={isHoveredEdge ? 3.2 : isDirect ? 2.6 : 1.9}
                   strokeOpacity={
-                    isDirect
-                      ? themeMode === 'light'
-                        ? 0.95
-                        : 0.9
-                      : themeMode === 'light'
-                        ? 0.65
-                        : 0.55
+                    isHoveredEdge
+                      ? 1
+                      : isDimmedByOtherHoveredEdge
+                        ? 0.28
+                        : isDirect
+                          ? themeMode === 'light'
+                            ? 0.95
+                            : 0.9
+                          : themeMode === 'light'
+                            ? 0.65
+                            : 0.55
                   }
                   strokeLinecap="round"
                   strokeDasharray="24 196"
-                  className="animate-thread-stream"
+                  className="animate-thread-stream pointer-events-none"
                 />
               )}
 
-              {/* Crisp relation caption on midpoint of non-colliding direct lineage edges */}
+              {/* Hub-safe clickable hit-path along the body of the selected philosopher's glowing stream (trimmed 115px clear of converging hubs) */}
+              {jumpMeta?.trimmedHitPathD && (
+                <path
+                  d={jumpMeta.trimmedHitPathD}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={18}
+                  strokeLinecap="round"
+                  data-lineage-jump="true"
+                  data-lineage-edge={edgeKey}
+                  data-jump-target={jumpMeta.destinationId}
+                  data-testid={`lineage-curve-hit-${jumpMeta.destinationId}`}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredEdgeKey(edgeKey)}
+                  onMouseLeave={() =>
+                    setHoveredEdgeKey((curr) => (curr === edgeKey ? null : curr))
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleLineageJump(jumpMeta.destinationId);
+                  }}
+                />
+              )}
+
+              {/* Crisp relation caption on midpoint of short/hovered direct lineage edges */}
               {showBadge && mid && (
-                <g transform={`translate(${mid.x}, ${mid.y})`}>
+                <g transform={`translate(${mid.x}, ${mid.y})`} className="pointer-events-none">
                   <rect
                     x={-30}
                     y={-9}
@@ -1792,8 +1991,8 @@ export function LivingTheoryCanvas({
         {layout.nodes.map((node) => {
           const isSelected = node.id === selectedId;
           const isHovered = node.id === hoveredId;
-          const isHolding = node.id === holdingNodeId;
           const isBeingDragged = node.id === draggingNodeId;
+          const isDropTarget = node.id === dropTargetId;
           const inChain = isNodeInLineage(node.id);
           const isMatch = matchingIds.has(node.id);
           const inDomain = Boolean(activeDomainDef) && domainTheoristSet.has(node.id);
@@ -1805,14 +2004,26 @@ export function LivingTheoryCanvas({
             displayMode,
             themeMode,
             isSelected,
-            isHovered: isHovered || isBeingDragged,
+            isHovered: isHovered || isBeingDragged || isDropTarget,
             inChain,
             isMatch,
             threadIlluminationKind: threadIllumination.kind,
             domainFocus,
           });
-          const emphasis = isBackgroundDimmed ? 0.11 : isBeingDragged ? 1 : sigilEmphasis;
-          const effectiveLabelOpacity = isBackgroundDimmed ? 0.08 : isBeingDragged ? 1 : labelOpacity;
+          const isHoveredJumpDest = node.id === hoveredJumpDestinationId;
+          const emphasis = isBackgroundDimmed
+            ? 0.11
+            : isBeingDragged || isDropTarget || isHoveredJumpDest
+              ? 1
+              : sigilEmphasis;
+          const effectiveLabelOpacity =
+            isBeingDragged && Boolean(dropTargetId)
+              ? 0
+              : isBackgroundDimmed
+                ? 0.08
+                : isBeingDragged || isDropTarget || isHoveredJumpDest
+                  ? 1
+                  : labelOpacity;
           const lifespanColor = useBrightLifespan ? palette.textSecondary : palette.textMuted;
 
           const color = inDomain
@@ -1821,7 +2032,7 @@ export function LivingTheoryCanvas({
               ? palette.threadColors[activeThreadId]
               : palette.threadColors[node.theorist.threads[0]];
 
-          const r = isBeingDragged
+          const r = isBeingDragged || isDropTarget
             ? node.radius * 1.24
             : isSelected
               ? node.radius * 1.18
@@ -1852,7 +2063,6 @@ export function LivingTheoryCanvas({
             : r + 26;
           const firstWork = node.theorist.majorWorks[0]?.title ?? '';
           const shortWork = firstWork.length > 34 ? `${firstWork.slice(0, 32)}…` : firstWork;
-          const holdRingRadius = r + 10;
 
           return (
             <g
@@ -1867,8 +2077,8 @@ export function LivingTheoryCanvas({
               tabIndex={isBackgroundDimmed ? -1 : 0}
               aria-label={
                 isSelected && !dossierOpen
-                  ? `${node.theorist.name}, ${node.theorist.lifespan} — illuminated; select again to open monograph, or press and hold to drag`
-                  : `${node.theorist.name}, ${node.theorist.lifespan}, ${node.theorist.movement} — select to illuminate lineage, or press and hold to drag`
+                  ? `${node.theorist.name}, ${node.theorist.lifespan} — illuminated; select again to open monograph, or drag to move or drop onto another philosopher to compare`
+                  : `${node.theorist.name}, ${node.theorist.lifespan}, ${node.theorist.movement} — select to illuminate lineage, or drag to move or drop onto another philosopher to compare`
               }
               aria-pressed={isSelected}
               onClick={(e) => {
@@ -1891,24 +2101,34 @@ export function LivingTheoryCanvas({
                     : 'cursor-pointer'
               } focus:outline-none`}
             >
-              {/* Generous invisible hit circle for easy tapping/clicking & press-and-hold dragging */}
+              {/* Generous invisible hit circle for easy tapping/clicking & immediate dragging */}
               <circle cx={0} cy={0} r={r + (isPhoneMode ? 22 : 16)} fill="transparent" />
 
-              {/* Subtle 320ms circular hold-progress ring while pressing and holding to unlock drag */}
-              {isHolding && !isBeingDragged && (
-                <circle
-                  aria-hidden="true"
-                  cx={0}
-                  cy={0}
-                  r={holdRingRadius}
-                  fill="none"
-                  stroke={color}
-                  strokeWidth={2}
-                  strokeOpacity={0.9}
-                  strokeDasharray="245"
-                  transform="rotate(-90)"
-                  className="animate-hold-ring"
-                />
+              {/* Magnetic target ring when another philosopher is dragged over this circle to compare */}
+              {isDropTarget && (
+                <g aria-hidden="true" data-testid="magnetic-drop-ring">
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={r + 24}
+                    fill={palette.accent}
+                    fillOpacity={0.14}
+                    stroke={palette.accent}
+                    strokeWidth={1.8}
+                    strokeOpacity={0.95}
+                  />
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={r + 34}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={1.3}
+                    strokeOpacity={0.75}
+                    strokeDasharray="5 5"
+                    className="animate-orbit-ring"
+                  />
+                </g>
               )}
 
               {/* Luminous lifted halo when philosopher circle is detached & actively being dragged */}
@@ -1928,7 +2148,7 @@ export function LivingTheoryCanvas({
                 </g>
               )}
 
-              {inDomain && !isSelected && !isBeingDragged && (
+              {inDomain && !isSelected && !isBeingDragged && !isDropTarget && (
                 <circle
                   cx={0}
                   cy={0}
@@ -1945,7 +2165,7 @@ export function LivingTheoryCanvas({
                 theoristId={node.id}
                 radius={r}
                 color={color}
-                isSelected={isSelected || isBeingDragged}
+                isSelected={isSelected || isBeingDragged || isDropTarget}
                 emphasis={emphasis}
                 medallionFill={palette.medallionFill}
                 medallionSelectedFill={palette.medallionSelectedFill}
@@ -2055,6 +2275,85 @@ export function LivingTheoryCanvas({
             </g>
           );
         })}
+
+        {/* 5. Live Magnetic Collision Bridge & Encounter Preview Banner while dragging one thinker over another */}
+        {draggingNodeId &&
+          dropTargetId &&
+          (() => {
+            const draggedNode = layout.nodeMap.get(draggingNodeId);
+            const targetNode = layout.nodeMap.get(dropTargetId);
+            if (!draggedNode || !targetNode) return null;
+
+            const preview = getCollisionPreviewLabel(THEORISTS, draggingNodeId, dropTargetId);
+            const bridgeColor =
+              preview.relationKind === 'ruptures'
+                ? palette.relationColors.ruptures
+                : preview.relationKind === 'extends'
+                  ? palette.relationColors.extends
+                  : preview.relationKind === 'reframes'
+                    ? palette.relationColors.reframes
+                    : palette.accent;
+
+            const midX = (draggedNode.x + targetNode.x) / 2;
+            const badgeY = Math.min(draggedNode.y, targetNode.y) - (targetNode.radius + 54);
+            const pairTitle = `${draggedNode.theorist.name} ↔ ${targetNode.theorist.name}`;
+            const boxW = Math.max(220, Math.max(preview.relationTag.length * 7.6, pairTitle.length * 8.4) + 34);
+
+            return (
+              <g
+                aria-hidden="true"
+                data-testid="collision-bridge-preview"
+                className="pointer-events-none"
+              >
+                <line
+                  x1={draggedNode.x}
+                  y1={draggedNode.y}
+                  x2={targetNode.x}
+                  y2={targetNode.y}
+                  stroke={bridgeColor}
+                  strokeWidth={3.2}
+                  strokeOpacity={0.85}
+                  strokeDasharray="6 4"
+                />
+                <g transform={`translate(${midX}, ${badgeY})`}>
+                  <rect
+                    x={-boxW / 2}
+                    y={-24}
+                    width={boxW}
+                    height={48}
+                    fill={palette.surfaceBg}
+                    fillOpacity={0.97}
+                    stroke={bridgeColor}
+                    strokeWidth={1.5}
+                  />
+                  <text
+                    x={0}
+                    y={-5}
+                    textAnchor="middle"
+                    fill={bridgeColor}
+                    fontSize="10"
+                    fontWeight="600"
+                    letterSpacing="1.2"
+                    fontFamily="IBM Plex Mono, monospace"
+                  >
+                    {preview.relationTag}
+                  </text>
+                  <text
+                    x={0}
+                    y={14}
+                    textAnchor="middle"
+                    fill={palette.textPrimary}
+                    fontSize="15.5"
+                    fontStyle="italic"
+                    fontWeight="500"
+                    fontFamily="Cormorant Garamond, Georgia, serif"
+                  >
+                    {pairTitle}
+                  </text>
+                </g>
+              </g>
+            );
+          })()}
       </svg>
 
       {/* Whisper-subtle 9:16 Sero safe-zone framing ticks placed clearly between HUD rail and bottom dock */}

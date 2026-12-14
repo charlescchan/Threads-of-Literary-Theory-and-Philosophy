@@ -63,6 +63,8 @@ interface TheoristDossierProps {
   theorist: Theorist;
   themeMode: ThemeMode;
   initialTab?: ChamberTab;
+  controlledTab?: ChamberTab;
+  onTabChange?: (tab: ChamberTab) => void;
   panelWidthMode?: 'split' | 'wide';
   onToggleWidthMode?: () => void;
   onSelectTheorist: (id: string) => void;
@@ -129,6 +131,8 @@ export function TheoristDossier({
   theorist,
   themeMode,
   initialTab = 'overview',
+  controlledTab,
+  onTabChange,
   panelWidthMode = 'split',
   onToggleWidthMode,
   onSelectTheorist,
@@ -171,7 +175,12 @@ export function TheoristDossier({
     [theorist, monograph]
   );
 
-  const [activeTab, setActiveTab] = useState<ChamberTab>(initialTab);
+  const [internalTab, setInternalTab] = useState<ChamberTab>(initialTab);
+  const activeTab = controlledTab ?? internalTab;
+  const selectTab = (nextTab: ChamberTab) => {
+    setInternalTab(nextTab);
+    onTabChange?.(nextTab);
+  };
   const [showHistoricalCrucible, setShowHistoricalCrucible] = useState(true);
   const [activeCoreConcept, setActiveCoreConcept] = useState<string | null>(
     theorist.concepts[0]?.term ?? null
@@ -226,8 +235,12 @@ export function TheoristDossier({
 
   const jumpToTheorySection = (sectionId: string) => {
     const container = scrollRef.current;
-    const target = document.getElementById(sectionId);
-    if (!container || !target) return;
+    if (!container) return;
+    const escapedId = sectionId.replace(/"/g, '\\"');
+    const target =
+      (container.querySelector(`[id="${escapedId}"]`) as HTMLElement | null) ??
+      document.getElementById(sectionId);
+    if (!target) return;
     const containerRect = container.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
     const nextTop = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top) - 16);
@@ -236,7 +249,7 @@ export function TheoristDossier({
   };
 
   useEffect(() => {
-    setActiveTab(initialTab);
+    setInternalTab(initialTab);
   }, [initialTab]);
 
   useEffect(() => {
@@ -609,7 +622,7 @@ export function TheoristDossier({
                 type="button"
                 aria-selected={active}
                 data-testid={`chamber-tab-${tab.id}`}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => selectTab(tab.id)}
                 className="inline-flex items-center gap-1 px-2 py-2.5 text-[11.5px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 style={{
                   borderBottomColor: active ? primaryColor : 'transparent',
@@ -1157,7 +1170,7 @@ export function TheoristDossier({
 
                               <button
                                 type="button"
-                                onClick={() => setActiveTab('sources')}
+                                onClick={() => selectTab('sources')}
                                 className="inline-flex items-center gap-1 text-[11px] font-mono uppercase tracking-wider hover:underline underline-offset-4 cursor-pointer"
                                 style={{ color: palette.textSecondary }}
                               >
@@ -2354,7 +2367,7 @@ export function TheoristDossier({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('sources')}
+                  onClick={() => selectTab('sources')}
                   className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider hover:underline underline-offset-4 shrink-0 cursor-pointer"
                   style={{ color: primaryColor }}
                 >
