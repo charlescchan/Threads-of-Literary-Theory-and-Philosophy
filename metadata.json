@@ -1,0 +1,8 @@
+{
+  "name": "Threads of Literary Theory and Philosophy - Dec. 04, 2026",
+  "description": "An archival vertical and widescreen exhibition tracing 2,400 years of literary theory and philosophy from Plato to Derrida, Foucault, and contemporary criticism—tailored for Samsung The Sero 43-inch 4K vertical displays and standard screens.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
