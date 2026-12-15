@@ -1117,15 +1117,6 @@ export function LivingTheoryCanvas({
     [onSelectTheorist, onUserInteract, setCameraTarget]
   );
 
-  // Show subtle 9:16 Sero corner crop marks only when Sero mode is full-width and not gathered across desktop
-  const showSeroCropMarks =
-    !dossierOpen && !strandGathered && displayMode === 'sero' && viewport.w / Math.max(1, viewport.h) > 0.85;
-  const cropTop = 62;
-  const cropBottom = Math.max(cropTop + 200, viewport.h - (themeMode === 'colourful' ? 128 : 102));
-  const cropH = cropBottom - cropTop;
-  const cropW = Math.min(viewport.w - 48, cropH * (9 / 16));
-  const cropLeft = (viewport.w - cropW) / 2;
-
   return (
     <div
       ref={containerRef}
@@ -2355,50 +2346,6 @@ export function LivingTheoryCanvas({
             );
           })()}
       </svg>
-
-      {/* Whisper-subtle 9:16 Sero safe-zone framing ticks placed clearly between HUD rail and bottom dock */}
-      {showSeroCropMarks && (
-        <svg
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 w-full h-full"
-        >
-          <g stroke={palette.cropMarkColor} strokeOpacity={0.24} strokeWidth={1} fill="none">
-            <path d={`M ${cropLeft} ${cropTop + 18} L ${cropLeft} ${cropTop} L ${cropLeft + 18} ${cropTop}`} />
-            <path d={`M ${cropLeft + cropW - 18} ${cropTop} L ${cropLeft + cropW} ${cropTop} L ${cropLeft + cropW} ${cropTop + 18}`} />
-            <path d={`M ${cropLeft} ${cropBottom - 18} L ${cropLeft} ${cropBottom} L ${cropLeft + 18} ${cropBottom}`} />
-            <path d={`M ${cropLeft + cropW - 18} ${cropBottom} L ${cropLeft + cropW} ${cropBottom} L ${cropLeft + cropW} ${cropBottom - 18}`} />
-          </g>
-          <line
-            x1={cropLeft}
-            y1={cropTop + 18}
-            x2={cropLeft}
-            y2={cropBottom - 18}
-            stroke={palette.cropMarkColor}
-            strokeOpacity={0.07}
-            strokeWidth={1}
-          />
-          <line
-            x1={cropLeft + cropW}
-            y1={cropTop + 18}
-            x2={cropLeft + cropW}
-            y2={cropBottom - 18}
-            stroke={palette.cropMarkColor}
-            strokeOpacity={0.07}
-            strokeWidth={1}
-          />
-          <text
-            x={cropLeft + cropW - 10}
-            y={cropTop + 16}
-            textAnchor="end"
-            fill={palette.cropMarkColor}
-            fillOpacity={0.44}
-            fontSize="10"
-            fontFamily="IBM Plex Mono, monospace"
-          >
-            SERO 43″ · 2160×3840 · 9:16
-          </text>
-        </svg>
-      )}
     </div>
   );
 }
